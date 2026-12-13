@@ -239,7 +239,7 @@ export function Md({ text, className, onRun, card }: { text: string; className?:
         if (code.closest('pre') || code.closest('a') || code.closest('.copy-line')) continue;
         // A file path ("web/App.tsx:120"): a click opens it in the task's Files tab (App.tsx decides; else it copies).
         const t = code.textContent ?? '';
-        const path = t.startsWith('/') ? /^\/[^\s]+\.[A-Za-z0-9]{1,10}(:\d+){0,2}$/.test(t) : !!chatPath(t, '');
+        const path = t.startsWith('/') ? /^\/[^\s]+\.[A-Za-z0-9]{1,10}(:\d+(-\d+)?)?(:\d+)?$/.test(t) : !!chatPath(t, '');
         if (path) code.classList.add('code-path');
         code.setAttribute('data-tip', path ? tr('Open in Files') : tr('Click to copy'));
       }

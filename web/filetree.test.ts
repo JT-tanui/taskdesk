@@ -63,6 +63,15 @@ test("chatPath: paths of the folder, with lines; not commands, URLs or words", (
   assert.equal(chatPath("a/b", cwd), null);
 });
 
+test("chatPath: a range of lines opens at its first line", () => {
+  const cwd = "/home/u/proj";
+  assert.deepEqual(chatPath("web/App.tsx:120-135", cwd), { path: "web/App.tsx", line: 120 });
+  assert.deepEqual(chatPath("/home/u/proj/server/x.ts:9-12", cwd), { path: "server/x.ts", line: 9 });
+  assert.deepEqual(chatPath("README.md:3-7", cwd), { path: "README.md", line: 3 });
+  assert.equal(chatPath("web/App.tsx:120-", cwd), null);
+  assert.equal(chatPath("web/App.tsx:-135", cwd), null);
+});
+
 test("shortUrl: folder files, preview files and web pages", async () => {
   const { shortUrl } = await import("./filetree.ts");
   assert.equal(shortUrl("/home/u/p/docs/a.md", "/home/u/p"), "docs/a.md");
