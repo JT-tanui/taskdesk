@@ -63,6 +63,23 @@ test("chatPath: paths of the folder, with lines; not commands, URLs or words", (
   assert.equal(chatPath("a/b", cwd), null);
 });
 
+test("chatPath: file routes of web frameworks are paths; shell variables and calls stay code", () => {
+  const cwd = "/home/u/proj";
+  assert.deepEqual(chatPath("app/(marketing)/about/page.tsx", cwd), { path: "app/(marketing)/about/page.tsx" });
+  assert.deepEqual(chatPath("src/routes/(app)/+page.svelte:12", cwd), { path: "src/routes/(app)/+page.svelte", line: 12 });
+  assert.deepEqual(chatPath("/home/u/proj/app/(auth)/login/page.tsx", cwd), { path: "app/(auth)/login/page.tsx" });
+  assert.deepEqual(chatPath("app/routes/posts.$postId.tsx", cwd), { path: "app/routes/posts.$postId.tsx" });
+  assert.deepEqual(chatPath("src/routes/$postId.tsx:8", cwd), { path: "src/routes/$postId.tsx", line: 8 });
+  assert.deepEqual(chatPath("app/blog/[...slug]/page.tsx", cwd), { path: "app/blog/[...slug]/page.tsx" });
+  assert.equal(chatPath("$HOME/x.ts", cwd), null);
+  assert.equal(chatPath("$(pwd)/a.ts", cwd), null);
+  assert.equal(chatPath("${ROOT}/a.ts", cwd), null);
+  assert.equal(chatPath("fn(a.ts)", cwd), null);
+  assert.equal(chatPath("app/(x)", cwd), null);
+  assert.equal(chatPath("app/(x).tsx", cwd), null);
+  assert.equal(chatPath("a/f(x)/b.ts", cwd), null);
+});
+
 test("shortUrl: folder files, preview files and web pages", async () => {
   const { shortUrl } = await import("./filetree.ts");
   assert.equal(shortUrl("/home/u/p/docs/a.md", "/home/u/p"), "docs/a.md");

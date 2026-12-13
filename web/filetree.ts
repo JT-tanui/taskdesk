@@ -89,7 +89,11 @@ export function chatPath(text: string, cwd: string): { path: string; line?: numb
   }
   p = p.replace(/^\.\//, "");
   const parts = p.split("/");
-  if (!p || parts.some((x) => !x || x === "..") || /[<>|"'`*?{}()$;,]/.test(p)) return null;
+  // Web frameworks' file routes are paths too: a route group folder "(marketing)" (Next.js, SvelteKit) and a "$" in a
+  // name ("posts.$id.tsx", Remix and TanStack Router). A "$" first is a shell variable ("$HOME/x", "$(pwd)/a.ts"),
+  // and a "(" anywhere else still makes it code ("f(a.ts)").
+  const group = (x: string, i: number) => i < parts.length - 1 && /^\([\w.-]+\)$/.test(x);
+  if (!p || p.startsWith("$") || parts.some((x, i) => !x || x === ".." || /[<>|"'`*?{}();,]/.test(group(x, i) ? "" : x))) return null;
   // A file name with an extension ("App.tsx", "README.md"), or a known name without one; a bare word stays code.
   const last = parts[parts.length - 1];
   const named = /^[^.].*\.[A-Za-z0-9]{1,10}$/.test(last) || /^\.[A-Za-z0-9][\w.-]*$/.test(last) || /^(Makefile|Dockerfile|LICENSE|README|Procfile|Gemfile)$/.test(last);
