@@ -11,6 +11,7 @@
 // Tokens stay in this process (a cached Google access token in ~/.cache/taskdesk/inbox-sync, mode 600); nothing logs them.
 import fs from 'node:fs'
 import path from 'node:path'
+import { quoteHeadAt } from './quotehead.mjs'
 import { getSecret } from './secrets.mjs'
 import { emailOf, googleAccount, tokenFile } from './signin.mjs'
 import { CACHE_DIR, CONFIG_DIR, fill, readJson, writeJson } from './util.mjs'
@@ -100,7 +101,8 @@ export function decodeWords(v) {
     .replace(/\0(\d+)\0/g, (_m, i) => words[Number(i)])
 }
 
-const header = (p, name) => decodeWords(p?.headers?.find(h => h.name.toLowerCase() === name.toLowerCase())?.value ?? '')
+const rawHeader = (p, name) => p?.headers?.find(h => h.name.toLowerCase() === name.toLowerCase())?.value ?? ''
+const header = (p, name) => decodeWords(rawHeader(p, name))
 
 /** "Jane Weber <jane@example.com>" → { name: "Jane Weber", email: "jane@example.com" }. */
 export function parseAddress(v) {
@@ -245,27 +247,44 @@ function htmlToText(h) {
   return decodeEntities(upToLast(t, '>', /<[^>]+>/g, ''))
 }
 
+/** The body of a payload in one type (text/plain or text/html): the first part of that type, except in a
+ *  multipart/mixed, where the parts of that type that follow it belong to it too. iPhone and Apple Mail put a photo or
+ *  a PDF between two text parts of one mail; the text after it is the same mail ("…the two tiles: [photo] Which one?").
+ *  skip(p): a part of that type that is not the body (an attachment). */
+function bodyPart(p, type, skip) {
+  if (!p) return null
+  const mime = String(p.mimeType ?? '').toLowerCase()
+  if (mime === type) return p.body?.data && !skip(p) ? partText(p) : null
+  const kids = p.parts ?? []
+  for (let i = 0; i < kids.length; i++) {
+    const t = bodyPart(kids[i], type, skip)
+    if (!t) continue
+    if (mime !== 'multipart/mixed') return t
+    // Only parts of the type itself: a forwarded mail or another alternative later in the mail is not this text.
+    const more = kids.slice(i + 1).filter((c) => String(c.mimeType ?? '').toLowerCase() === type).map((c) => bodyPart(c, type, skip)).filter(Boolean)
+    if (!more.length) return t
+    if (type !== 'text/html') return [t, ...more].join('')
+    // Each HTML part is a document of its own: the bodies of the later ones go inside the first one's body.
+    const rest = more.map((h) => h.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? h).join('')
+    const end = t.search(/<\/body>/i)
+    return end < 0 ? t + rest : t.slice(0, end) + rest + t.slice(end)
+  }
+  return null
+}
+
 /** The readable body of a Gmail message payload: text/plain first, else text/html as text. */
 export function bodyOf(payload) {
   const isAttachment = (p) => Boolean(p.filename) || /^\s*attachment\b/i.test(header(p, 'Content-Disposition'))
-  const walk = (p, type) => {
-    if (!p) return null
-    if (p.mimeType === type && p.body?.data && !isAttachment(p)) return partText(p)
-    for (const c of p.parts ?? []) {
-      const t = walk(c, type)
-      if (t) return t
-    }
-    return null
-  }
-  const plain = walk(payload, 'text/plain')
+  const plain = bodyPart(payload, 'text/plain', isAttachment)
   if (plain && tidyText(plain)) return tidyText(plain)
-  const html = walk(payload, 'text/html')
+  const html = bodyPart(payload, 'text/html', isAttachment)
   return html ? tidyText(htmlToText(html)) : ''
 }
 
 const QUOTE_HEAD = /^\s*(On .{4,200} wrote:|Am .{4,200} schrieb .{1,200}:)\s*$/
 
-/** Cuts the quoted earlier mail off a reply ("On … wrote:", "Am … schrieb …:", "> " lines, Outlook's "From:" block). */
+/** Cuts the quoted earlier mail off a reply ("On … wrote:", "Am … schrieb …:", the same header in other languages by its
+ * shape, "> " lines, Outlook's "From:" block). */
 export function stripQuoted(text) {
   const lines = String(text).split('\n')
   const out = []
@@ -281,6 +300,12 @@ export function stripQuoted(text) {
     if (/^\s*-{2,}\s*(Original Message|Ursprüngliche Nachricht)\s*-{2,}/i.test(l)) break
     if (/^\s*(From|Von):\s/.test(l) && /^\s*(Sent|Gesendet|Date|Datum):\s/.test(lines[i + 1] ?? '')) break
     if (/^\s*>/.test(l)) continue
+    // Only the header goes here: the "> " lines below it go by themselves, and an answer between them stays.
+    const head = quoteHeadAt(lines, i)
+    if (head) {
+      i += head - 1
+      continue
+    }
     out.push(l)
   }
   return out.join('\n').trim()
@@ -915,14 +940,16 @@ export function gmailReply(th, me, text, to, opts = {}) {
   const mode = opts.mode === 'reply' || opts.mode === 'forward' ? opts.mode : 'all'
   const last = pickMessage(th, me, opts.msg)
   const h = n => noBreaks(header(last.payload, n))
-  const key = a => parseAddress(a).email
+  // Address headers split while still encoded: a name like =?UTF-8?Q?M=C3=BCller=2C_Anna?= holds a comma once decoded.
+  const addrs = n => splitAddresses(noBreaks(rawHeader(last.payload, n)))
+  const key = a => parseAddress(decodeWords(a)).email
   const typedCc = opts.cc ? splitAddresses(noBreaks(opts.cc)).filter(a => key(a) && key(a).includes('@')) : null
   // Reply to all, never to the person themselves (their own newest message: its recipients again, as Gmail does).
-  let primary = (to ? splitAddresses(noBreaks(to)) : mode === 'forward' ? [] : splitAddresses(h('Reply-To') || h('From'))).filter(a => key(a) && key(a) !== me)
-  if (!primary.length && !to && mode !== 'forward') primary = splitAddresses(h('To')).filter(a => key(a) && key(a) !== me)
+  let primary = (to ? splitAddresses(noBreaks(to)) : mode === 'forward' ? [] : (addrs('Reply-To').length ? addrs('Reply-To') : addrs('From'))).filter(a => key(a) && key(a) !== me)
+  if (!primary.length && !to && mode !== 'forward') primary = addrs('To').filter(a => key(a) && key(a) !== me)
   const seen = new Set([me, ...primary.map(key)])
   const cc = []
-  for (const a of typedCc ?? (to || mode !== 'all' ? [] : [...splitAddresses(h('To')), ...splitAddresses(h('Cc'))])) {
+  for (const a of typedCc ?? (to || mode !== 'all' ? [] : [...addrs('To'), ...addrs('Cc')])) {
     const k = key(a)
     if (!k || seen.has(k)) continue
     seen.add(k)
@@ -952,7 +979,7 @@ export function gmailReply(th, me, text, to, opts = {}) {
     ...content,
   ]
   const mime = lines.join('\r\n')
-  return { raw: Buffer.from(mime, 'utf8').toString('base64url'), mime, to: primary, cc }
+  return { raw: Buffer.from(mime, 'utf8').toString('base64url'), mime, to: primary.map(decodeWords), cc: cc.map(decodeWords) }
 }
 
 export const UNSURE = 'Not sure it went out'
@@ -1225,11 +1252,12 @@ export function mailParts(payload) {
       const f = { name: p.filename, size: p.body?.size ?? 0, mime: type, id: p.body?.attachmentId }
       if (cid && type.startsWith('image/') && !disp.startsWith('attachment')) out.inline.push({ ...f, cid })
       else out.files.push(f)
-    } else if (type === 'text/html' && p.body?.data && out.html == null) out.html = partText(p)
-    else if (type === 'text/plain' && p.body?.data && out.text == null) out.text = partText(p)
+    }
     for (const c of p.parts ?? []) walk(c)
   }
   walk(payload)
+  out.html = bodyPart(payload, 'text/html', (p) => Boolean(p.filename))
+  out.text = bodyPart(payload, 'text/plain', (p) => Boolean(p.filename))
   return out
 }
 

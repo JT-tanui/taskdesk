@@ -68,8 +68,8 @@ export const UNDO_TABLE: Record<string, Entry> = {
   stackAsk: { what: () => t("Asked the agent about a card"), why: MESSAGE },
   next: { what: () => t("Picked a next step"), why: MESSAGE },
   nextMany: { what: () => t("Picked next steps"), why: MESSAGE },
-  compact: { what: () => t("Compacted the session"), why: () => t("The summary already replaced the conversation.") },
-  rewind: { what: () => t("Rewound the task"), why: () => t("The later messages and file changes are gone from the session.") },
+  compact: { what: () => t("Compacted the chat"), why: () => t("The summary already replaced the conversation.") },
+  rewind: { what: () => t("Rewound the task"), why: () => t("The later messages and file changes are gone from the chat.") },
   startNow: { what: () => t("Started a waiting task now"), why: () => t("Its turn already started; stop it with X.") },
   setPlace: { what: () => t("Moved a task to another place"), why: () => t("It moved with a handover; move it back with ⇧P.") },
   brief: { what: () => t("Asked for a brief"), why: MESSAGE },
@@ -138,6 +138,10 @@ export const UNDO_TABLE: Record<string, Entry> = {
   usagePlan: { what: () => t("Set an account's plan"), why: () => t("Pick the plan again on the Usage page.") },
   // Server
   setServerUpdate: { what: () => t("Changed server updates"), why: () => t("An update cannot be taken back; change the setting again.") },
+  // Team changes server access or issues a one-time credential.
+  setPersonAdmin: { what: () => t("Changed a person's role"), why: SECURITY },
+  removePerson: { what: () => t("Removed a person from the server"), why: SECURITY },
+  newInvite: { what: () => t("Made an invite link"), why: SECURITY },
   // WhatsApp
   whatsappLink: { what: () => t("Linked WhatsApp"), why: () => t("Unlink it in Settings › Chat apps › WhatsApp.") },
   whatsappUnlink: { what: () => t("Unlinked WhatsApp"), why: () => t("Link it again with a new QR code.") },
@@ -197,6 +201,7 @@ export const UNDO_TABLE: Record<string, Entry> = {
   loginAgain: { what: () => t("Signed in again"), why: SECRET },
   loginDevice: { what: () => t("Signed in again"), why: SECRET },
   setConnectorLevel: { what: () => t("Changed a connector's level"), why: () => t("Set it again in Connectors.") },
+  githubLogout: { what: () => t("Signed out of GitHub"), why: () => t("Sign in again in Settings › Connectors › GitHub.") },
   // The GitHub App of the sign-in: a change drops the old app's token, so going back needs a new sign-in too.
   setGithubApp: { what: () => t("Changed the GitHub App"), why: () => t("Set the other app again in Settings › Connectors › GitHub and sign in again.") },
   // Server browser
@@ -269,7 +274,7 @@ export const AT_CLICK = [
   "addTodo", "editTodo", "deleteTodo", "addTodoGroup", "editTodoGroup", "deleteTodoGroup",
   "addIssue", "editIssue", "deleteIssue", "restoreIssue", "addIssueGroup", "editIssueGroup", "deleteIssueGroup",
   "speechPrefs", "speechMachine",
-  "inboxSetRules", "inboxSetSplits", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
+  "inboxSetRules", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
   // Send timing (SendTiming.tsx): the held send's Undo cancels it, a cancelled send later comes back, the undo window goes back.
   "inboxOutSend", "inboxOutCancel", "inboxOutRestore", "inboxFollowUpCancel", "inboxUndoWindow",
   // Decision stack (Stack.tsx): a pick records its undo (stackUndo); stackUndo itself is the way back.
@@ -280,10 +285,12 @@ export const AT_CLICK = [
 /** Calls that change nothing a person would take back: they read, check, open or preview something, or keep an edit
  *  that has its own undo (the file editor's ⌘Z). */
 export const NO_STEP = [
-  "saveFile", "rewindPreview", "inboxSession", "inboxSync", "inboxSearch", "inboxOpen", "inboxContacts", "snippets", "inboxOutbox", "passwordPreview", "passwordGenerate", "terminal", "openTerminal",
+  "saveFile", "rewindPreview", "inboxSession", "inboxSync", "inboxSearch", "inboxOpen", "inboxContacts", "snippets", "inboxOutbox", "passwordPreview", "passwordGenerate", "passwordReveal", "terminal", "openTerminal",
   "openClaude", "browserTicket", "macBrowserOpen", "checkLogin", "accountCheck", "addAccountStatus", "retryVoice", "cancelVoice",
   // The tour's answers: each step has its own Back in the tour.
   "onboardingStep",
+  // The bug report preview (web/BugReport.tsx): it only builds the report to show; nothing is sent or saved.
+  "bugPreview",
   // A widget page's preview address: only adds the page to the task's Preview list, like opening it.
   "widgetPreview",
   // The profile picture (Settings › Updates and system): the row itself is the way back (Use initials, Use account picture, Upload…).
@@ -298,7 +305,7 @@ export const NO_STEP = [
   "setTimeZone",
   // Learned dictionary words from edits to dictated text (web/dictlearn.ts): automatic background learning, removable in Settings › Voice › Dictionary.
   "speechLearn",
-  // Bring in sessions (web/ImportSessions.tsx): the new tasks are the result; archive one to take it back.
+  // Bring in chats (web/ImportSessions.tsx): the new tasks are the result; archive one to take it back.
   "importSessions",
   // Add a person (Settings › Team): makes a Linux user on the server; a person is removed by an admin on the server, not by Undo.
   "addPerson",

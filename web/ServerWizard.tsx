@@ -5,7 +5,7 @@
 // and web/where.tsx (the desktop app's own page while it has no server) own the flow and the shell; this part draws
 // the server screens, does their desktop calls and handles their keys. Every desktop call is feature-detected.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Dialog, Select, Skeleton, Switch } from './ui.tsx';
+import { Button, Dialog, Select, Shimmer, Skeleton, Switch } from './ui.tsx';
 import { I } from './icons.tsx';
 import { Input } from './components/ui/input.tsx';
 import { Label } from './components/ui/label.tsx';
@@ -816,7 +816,7 @@ export function ServerWizard({ flow, ctx, go, jump, back, leave, warn, setWarn, 
             </div>
           )}
           {showLog && v && v.log.length > 0 && v.phase !== 'failed' && <pre className="ti-log">{v.log.join('\n')}</pre>}
-          {model?.joining && <p className="tour-note">{tr('Connecting… The desktop app asks once, then opens your server.')}</p>}
+          {model?.joining && <p className="tour-note"><Shimmer>{tr('Connecting… The desktop app asks once, then opens your server.')}</Shimmer></p>}
         </>
       ),
       keys: (e) => {
@@ -913,7 +913,7 @@ export function ServerWizard({ flow, ctx, go, jump, back, leave, warn, setWarn, 
             <li>{tr('Agents use this computer’s memory and battery.')}</li>
             <li>{tr('No team, and no scheduled Bots while it is off.')}</li>
           </ul>
-          <p className="dialog-lede">{tr('Your tasks are not lost when you move later: once you connect to a server they stay on this computer as private sessions (Window › Private Sessions).')}</p>
+          <p className="dialog-lede">{tr('Your tasks are not lost when you move later: once you connect to a server they stay on this computer as private chats (Window › Private Chats).')}</p>
           <div className="dialog-bar">
             <Button
               data-anyway="1"

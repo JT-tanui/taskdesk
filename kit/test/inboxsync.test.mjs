@@ -41,6 +41,16 @@ test('stripQuoted: a quote line that Gmail wrapped onto two lines goes with the 
   assert.equal(s.stripQuoted('On Monday I emailed jane@example.com\n> wrote:\nPlease keep this.'), 'On Monday I emailed jane@example.com\nPlease keep this.')
 })
 
+test('stripQuoted: a quote header in another language goes by its shape, the person\'s own words stay (#3060)', () => {
+  for (const head of [
+    'Le lun. 14 déc. 2026 à 10:15, Jane Weber <jane.weber@example.com> a\nécrit :',
+    'El lun, 14 dic 2026 a las 10:15, Jane Weber (<jane@example.com>) escribió:',
+  ]) assert.equal(s.stripQuoted(`Parfait.\n\n${head}\n> Jeudi ?\nOui.\n> À 10 h ?`), 'Parfait.\n\nOui.', head)
+  // No date beside the address, or no quote below: the person's own line
+  assert.equal(s.stripQuoted('On se voit à 10 h.\nDemande à Ada <ada@example.com> :\n> Quel jour ?'), 'On se voit à 10 h.\nDemande à Ada <ada@example.com> :')
+  assert.equal(s.stripQuoted('Le 14, écris à Ada <ada@example.com> :\nelle a le devis.'), 'Le 14, écris à Ada <ada@example.com> :\nelle a le devis.')
+})
+
 test('isAutoAddress: the no_reply underscore form is automatic (#2307)', () => {
   assert.equal(s.isAutoAddress('no_reply@example.com'), true)
 })
@@ -51,6 +61,24 @@ test('bodyOf: text/plain first, html as text', () => {
   // A .txt attachment is not the message: the html body wins over it.
   const mixed = { mimeType: 'multipart/mixed', parts: [{ mimeType: 'text/html', body: { data: enc('<p>Real</p>') } }, { mimeType: 'text/plain', filename: 'notes.txt', body: { data: enc('attached') } }] }
   assert.equal(s.bodyOf(mixed).trim(), 'Real')
+})
+
+test('bodyOf and mailParts: an iPhone mail with photos between its paragraphs reads whole', () => {
+  // iPhone Mail sends text, photo, text, photo, text: the question after the photos is the point of the mail.
+  const text = (t) => ({ mimeType: 'text/plain', body: { data: enc(t) } })
+  const photo = (n) => ({ mimeType: 'image/jpeg', filename: n, headers: [{ name: 'Content-Disposition', value: `inline; filename=${n}` }], body: { attachmentId: n, size: 200000 } })
+  const iphone = { mimeType: 'multipart/mixed', parts: [text('Here are the two tiles:\n\n'), photo('IMG_1.jpeg'), text('\n\n'), photo('IMG_2.jpeg'), text('\n\nWhich one do you prefer?\n\nSent from my iPhone')] }
+  assert.equal(s.bodyOf(iphone), 'Here are the two tiles:\n\nWhich one do you prefer?\n\nSent from my iPhone')
+  assert.match(s.mailParts(iphone).text, /tiles:[\s\S]*Which one do you prefer\?/)
+  assert.equal(s.mailParts(iphone).files.length, 2)
+  // Apple Mail on the Mac: the HTML around a PDF is two HTML parts; the second one's body joins the first one's.
+  const html = (t) => ({ mimeType: 'text/html', body: { data: enc(`<html><head></head><body>${t}</body></html>`) } })
+  const pdf = { mimeType: 'application/pdf', filename: 'Offer.pdf', body: { attachmentId: 'P', size: 52000 } }
+  const apple = { mimeType: 'multipart/alternative', parts: [text('Hi Tom, the offer: Can you sign page 3?'), { mimeType: 'multipart/mixed', parts: [html('<div>Hi Tom, the offer:</div>'), pdf, html('<div>Can you sign page 3?</div>')] }] }
+  assert.equal(s.mailParts(apple).html, '<html><head></head><body><div>Hi Tom, the offer:</div><div>Can you sign page 3?</div></body></html>')
+  // A forwarded mail attached after the text is not part of the text.
+  const fwd = { mimeType: 'multipart/mixed', parts: [text('See below.'), { mimeType: 'message/rfc822', parts: [text('Old mail')] }] }
+  assert.equal(s.bodyOf(fwd), 'See below.')
 })
 
 test('bodyOf: a text part reads in the charset its Content-Type names', () => {
@@ -309,6 +337,16 @@ test('gmailReply: reply all to the newest message from someone else, never to me
   assert.deepEqual(own.cc, [])
   assert.doesNotMatch(Buffer.from(own.raw, 'base64url').toString('utf8'), /^Bcc:/m)
   assert.match(Buffer.from(s.gmailReply({ messages: [{ id: 'u', labelIds: ['INBOX'], payload: { headers: [h('From', 'a@example.com'), h('Subject', 'Grüße aus Köln')] } }] }, 'me@example.com', 'x').raw, 'base64url').toString('utf8'), /^Subject: =\?UTF-8\?B\?/m)
+})
+
+test('gmailReply: an encoded name with a comma stays one recipient', () => {
+  const h = (n, v) => ({ name: n, value: v })
+  const enc = '=?UTF-8?Q?M=C3=BCller=2C_Anna?= <anna@example.com>'
+  const th = { messages: [{ id: 'a', labelIds: ['INBOX'], payload: { headers: [h('From', enc), h('To', 'me@example.com'), h('Cc', `${enc}, bob@example.com`), h('Subject', 'Hi')] } }] }
+  const r = s.gmailReply(th, 'me@example.com', 'x')
+  assert.deepEqual(r.to, ['Müller, Anna <anna@example.com>'])
+  assert.deepEqual(r.cc, ['bob@example.com'])
+  assert.match(Buffer.from(r.raw, 'base64url').toString('utf8'), /^To: =\?UTF-8\?Q\?M=C3=BCller=2C_Anna\?= <anna@example\.com>$/m)
 })
 
 test('gmailReply modes: Reply only to the sender, Forward with its block, typed Cc, a picked message', () => {

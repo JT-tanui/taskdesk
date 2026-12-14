@@ -8,6 +8,7 @@
 // (tool calls without a result get one that says so). Near the model's context window the older part is summarized
 // (compaction). Pure of Taskdesk's state: the runner (runLoopTurn in runner.ts) maps the callbacks to chat rows, usage
 // rows and the task. Design: docs/maintainers/agent-loop.md. Tests: agentloop.test.ts.
+import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -406,8 +407,9 @@ export async function runBuiltin(name: string, a: Record<string, unknown>, o: { 
     case 'Read': {
       const file = abs(a.file_path);
       const text = fs.readFileSync(file, 'utf8');
-      // The newline that ends the last line starts no line of its own (cat -n, Claude Code's Read).
-      const lines = text.replace(/\n$/, '').split('\n');
+      // The newline that ends the last line starts no line of its own (cat -n, Claude Code's Read). A CRLF line end
+      // shows as a plain one: the model writes \n, and Edit matches that in a CRLF file.
+      const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
       const from = Math.max(1, Number(a.offset) || 1);
       const n = Math.max(1, Number(a.limit) || 2000);
       const shown = lines.slice(from - 1, from - 1 + n).map((l, i) => `${String(from + i).padStart(6)}\t${l.length > 2000 ? `${l.slice(0, 2000)}…` : l}`);
@@ -422,13 +424,22 @@ export async function runBuiltin(name: string, a: Record<string, unknown>, o: { 
     }
     case 'Edit': {
       const file = abs(a.file_path);
-      const old = str(a.old_string);
-      const text = fs.readFileSync(file, 'utf8');
+      const bytes = fs.readFileSync(file);
+      if (!isUtf8(bytes)) return { text: 'Edit requires valid UTF-8. The file was left unchanged.', isError: true };
+      const raw = bytes.toString('utf8');
+      // A file whose every line ends in CRLF is matched and edited with LF line ends and written back with CRLF, so a
+      // multi-line old_string (which the model writes with \n) is found and new lines get the file's own line end.
+      const crlf = raw.includes('\r\n') && !/(^|[^\r])\n/.test(raw);
+      const lf = (s: string) => (crlf ? s.replace(/\r\n/g, '\n') : s);
+      const text = lf(raw);
+      const old = lf(str(a.old_string));
+      const neu = lf(str(a.new_string));
       if (!old) return { text: 'old_string is empty.', isError: true };
       const count = text.split(old).length - 1;
       if (!count) return { text: `old_string not found in ${file}. Read the file and copy the text exactly.`, isError: true };
       if (count > 1 && !a.replace_all) return { text: `old_string is found ${count} times in ${file}: give more context, or set replace_all.`, isError: true };
-      fs.writeFileSync(file, a.replace_all ? text.split(old).join(str(a.new_string)) : text.replace(old, () => str(a.new_string)));
+      const out = a.replace_all ? text.split(old).join(neu) : text.replace(old, () => neu);
+      fs.writeFileSync(file, crlf ? out.replace(/\n/g, '\r\n') : out);
       return { text: `Edited ${file} (${a.replace_all ? count : 1} replacement${a.replace_all && count > 1 ? 's' : ''}).` };
     }
     case 'Glob': {
@@ -561,8 +572,10 @@ export async function runLoop(o: LoopOptions, message: string, sessionId: string
     const messages = Math.max(0, used - fixed);
     if (used > limit && messages > window * 0.2 && messages > compactedAt + window * 0.1 && s.messages.length > 2) {
       const c = await compactSession(o, s);
+      // An empty summary waits for the same growth as one that worked, counted from the size that asked for it
+      // (the estimate can be far below it), else every step pays for another.
+      compactedAt = c ? estimate(s.messages) : messages;
       if (c) {
-        compactedAt = estimate(s.messages);
         used = compactedAt + fixed;
         save();
       }

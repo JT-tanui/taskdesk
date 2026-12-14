@@ -15,6 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { answerText, answered, emptyPage, pagesOf, pickOn, type PageState } from "./multiask.ts";
 import { loadCardDraft, saveCardDraft } from "./carddraft.ts";
 import { ariaKeys, modKey } from "./keys.ts";
+import { useOwns } from "./chatowner.ts";
 import { archiveKey } from "./view.ts";
 import {
   ExplainBtn,
@@ -60,13 +61,14 @@ export type DockProps = {
   onPick: (reply: string, askId: string, note: string) => void;
   /** The answers of a card with several questions (multiask.ts), as one message. */
   onAnswer: (reply: string, askId: string) => void;
-  /** A button of a proposal ("Taskdesk suggests"). */
-  onProposal: (reply: string, askId: string) => void;
+  /** A button of a proposal ("Taskdesk suggests"). Ends when Taskdesk has acted on it (the button waits till then). */
+  onProposal: (reply: string, askId: string) => Promise<void> | void;
   onCommand: (c: Command, card: CardRef) => void;
   /** "?" under an option or a next step: a question on it (empty text: "Explain this option"); the answer shows in the card (CardQA.tsx). */
   onExplain: (cardId: string, index: number, text?: string) => void;
   onRemind: (until: number | null, from?: RemindFrom) => void;
   onArchive: () => void;
+  onUndo: () => void;
   onNext: (index: number, note: string) => void;
   onNextMany: (indices: number[], note: string) => void;
   onTodo: (index: number, done: boolean) => void;
@@ -95,7 +97,7 @@ export function OpenCards(p: DockProps) {
   if (dock.stack) {
     return (
       <section className="dock" aria-label={tr("Needs you")}>
-        <StackDock key={dock.stack.id} task={p.task} stack={dock.stack} />
+        <StackDock key={dock.stack.id} task={p.task} stack={dock.stack} onUndo={p.onUndo} />
       </section>
     );
   }
@@ -132,9 +134,10 @@ export function FoldedOpenCard({ card, onOpen }: { card: AskEv | DoneEv; onOpen:
 function useDockKey(on: boolean, f: (n: number) => void) {
   const ref = useRef(f);
   ref.current = f;
+  const mine = useOwns();
   useEffect(() => {
     if (!on) return;
-    const h = (e: Event) => ref.current((e as CustomEvent<number>).detail);
+    const h = (e: Event) => mine() && ref.current((e as CustomEvent<number>).detail);
     window.addEventListener(DOCK_KEY, h);
     return () => window.removeEventListener(DOCK_KEY, h);
   }, [on]);
@@ -469,9 +472,10 @@ function DockPages({ ask, cmds, onRunCmd, onSend }: { ask: AskEv; cmds: number; 
     else if (k === page.options.length) choose(-1);
   });
   // ⌘↵ (Ctrl+↵): Next, or Submit on the last page. Not while the reply box holds text (↵ sends that).
+  const mineQ = useOwns();
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !modKey(e)) return;
+      if (e.key !== "Enter" || !modKey(e) || !mineQ()) return;
       const t = e.target as HTMLElement | null;
       if (t && t !== otherRef.current && (t.tagName === "TEXTAREA" || t.tagName === "INPUT") && (t as HTMLInputElement).value.trim()) return;
       e.preventDefault();
@@ -561,10 +565,11 @@ function DockPages({ ask, cmds, onRunCmd, onSend }: { ask: AskEv; cmds: number; 
 export function useModEnter(on: boolean, f: () => void) {
   const ref = useRef(f);
   ref.current = f;
+  const mine = useOwns();
   useEffect(() => {
     if (!on) return;
     const h = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !modKey(e)) return;
+      if (e.key !== "Enter" || !modKey(e) || !mine()) return;
       const t = e.target as HTMLInputElement | null;
       if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT") && t.value.trim()) return;
       e.preventDefault();
@@ -574,6 +579,20 @@ export function useModEnter(on: boolean, f: () => void) {
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, [on]);
+}
+
+/** A card's button that waits for Taskdesk (a proposal, a suggested task): the clicked one shimmers (`busy`) until the
+ *  call ends, the others take no clicks, so a click never looks lost and never goes out twice. */
+function useSending() {
+  const [sending, setSending] = useState<string | null>(null);
+  const run = (key: string, f: () => Promise<unknown> | unknown) => {
+    if (sending) return;
+    setSending(key);
+    void Promise.resolve()
+      .then(f)
+      .finally(() => setSending(null));
+  };
+  return { sending, run };
 }
 
 /** A next-step box (ask_user `offer`), like Claude's: a short recap, one question, the action (⌘↵) and Not now; the ×
@@ -610,7 +629,8 @@ function DockSplit({ p, ask }: { p: DockProps; ask: AskEv }) {
   const why = (ask.context ?? "").split("\n\nThe new task's brief:")[0].trim();
   const start = ask.options.find((o) => o.reply === "split") ?? ask.options[0];
   const here = ask.options.find((o) => o.reply === "together") ?? ask.options[1];
-  const send = (o?: { label: string; reply?: string }) => o && p.onProposal(o.reply || o.label, ask.id);
+  const { sending, run } = useSending();
+  const send = (o?: { label: string; reply?: string }) => o && run(o.reply || o.label, () => p.onProposal(o.reply || o.label, ask.id));
   useDockKey(true, (n) => (n === 1 ? send(start) : n === 2 ? send(here) : undefined));
   return (
     <div className="dock-card split-card">
@@ -633,10 +653,10 @@ function DockSplit({ p, ask }: { p: DockProps; ask: AskEv }) {
           </DropdownMenuContent>
         </DropdownMenu>
         <span className="split-btns">
-          <Button onClick={() => send(here)} tip={tr("Keep it in this task: the agent does it here · 2")} kbd="2">
+          <Button onClick={() => send(here)} busy={!!here && sending === (here.reply || here.label)} disabled={!!sending} tip={tr("Keep it in this task: the agent does it here · 2")} kbd="2">
             {tr("Do it here")}
           </Button>
-          <Button variant="primary" onClick={() => send(start)} tip={tr("Start it as a task of its own, in the same folder · 1")} kbd="1">
+          <Button variant="primary" onClick={() => send(start)} busy={!!start && sending === (start.reply || start.label)} disabled={!!sending} tip={tr("Start it as a task of its own, in the same folder · 1")} kbd="1">
             {tr("Start task")}
           </Button>
         </span>
@@ -678,7 +698,8 @@ function DockProposal({ p, ask }: { p: DockProps; ask: AskEv }) {
   const Icon = PROPOSAL_ICON[ask.proposal!.kind] ?? I.split;
   // An approved Mac command waits or runs: its buttons are done.
   const opts = ask.proposal?.kind === "mac" && ask.mac?.[0] ? [] : ask.options;
-  const pick = (o: (typeof opts)[number]) => p.onProposal(o.reply || o.label, ask.id);
+  const { sending, run } = useSending();
+  const pick = (o: (typeof opts)[number]) => run(o.reply || o.label, () => p.onProposal(o.reply || o.label, ask.id));
   useDockKey(true, (n) => {
     const o = opts[n - 1];
     if (o) pick(o);
@@ -687,7 +708,7 @@ function DockProposal({ p, ask }: { p: DockProps; ask: AskEv }) {
   // A bug offer and a Bot takeover say what it means in their first line of context.
   const why = (ask.proposal?.kind === "bug" || ask.proposal?.kind === "takeover") && ask.context ? ask.context.split("\n\n")[0] : "";
   const btn = (x: { o: (typeof opts)[number]; key: number }, cls: "primary" | "outline" | "ghost") => (
-    <Button key={x.o.label} size="sm" variant={cls} onClick={() => pick(x.o)} tip={x.o.description} kbd={x.key <= 9 ? String(x.key) : undefined}>
+    <Button key={x.o.label} size="sm" variant={cls} onClick={() => pick(x.o)} busy={sending === (x.o.reply || x.o.label)} disabled={!!sending} tip={x.o.description} kbd={x.key <= 9 ? String(x.key) : undefined}>
       {x.o.label}
     </Button>
   );
