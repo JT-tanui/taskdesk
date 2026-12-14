@@ -54,6 +54,17 @@ var n=Object.keys(pins).length?Math.max.apply(null,Object.keys(pins).map(Number)
 var r=el.getBoundingClientRect();p.style.left=(r.right+scrollX)+'px';p.style.top=(r.top+scrollY)+'px';document.body.appendChild(p);pins[n]=p;
 post({picked:{n:n,label:label(el),x:e.clientX,y:e.clientY}});},true);})();</script>`;
 
+/** The page with the first `tag` that is not inside an HTML comment replaced by `put(tag)`, or null if there is none. A
+ *  comment's text is not markup: a CSP put after a `<head>` in `<!-- <head> -->` would be inside the comment, and the
+ *  browser would ignore it. A comment that is never closed runs to the end, as in the browser. */
+function afterTag(html: string, tag: string, put: (m: string) => string): string | null {
+  const re = new RegExp(`<!--[\\s\\S]*?(?:-->|$)|${tag}`, 'gi');
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (!m[0].startsWith('<!--')) return html.slice(0, m.index) + put(m[0]) + html.slice(m.index + m[0].length);
+  }
+  return null;
+}
+
 /** The whole document of a widget's frame: CSP, the app's colors as CSS variables, the bridge, then the agent's HTML.
  *  A fragment also gets the app's font, padding and button look; a whole page keeps its own styles. */
 export function widgetDoc(html: string, id: string, t: WidgetTheme): string {
@@ -62,9 +73,12 @@ export function widgetDoc(html: string, id: string, t: WidgetTheme): string {
   if (isPage(html)) {
     const head = `${csp}<style>:root{${vars};color-scheme:${t.dark ? 'dark' : 'light'}}</style>${bridge(id)}`;
     // Right after <head> (else after <html> or <!doctype html>), so the CSP is in force before anything of the page loads.
-    if (/<head(?:\s[^>]*)?>/i.test(html)) return html.replace(/<head(?:\s[^>]*)?>/i, (m) => m + head);
-    if (/<html(?:\s[^>]*)?>/i.test(html)) return html.replace(/<html(?:\s[^>]*)?>/i, (m) => `${m}<head>${head}</head>`);
-    return html.replace(/<!doctype\s+html[^>]*>/i, (m) => `${m}<head>${head}</head>`);
+    return (
+      afterTag(html, '<head(?:\\s[^>]*)?>', (m) => m + head) ??
+      afterTag(html, '<html(?:\\s[^>]*)?>', (m) => `${m}<head>${head}</head>`) ??
+      afterTag(html, '<!doctype\\s+html[^>]*>', (m) => `${m}<head>${head}</head>`) ??
+      `<head>${head}</head>${html}`
+    );
   }
   return `<!doctype html><html><head>${csp}
 <style>:root{${vars};color-scheme:${t.dark ? 'dark' : 'light'}}html,body{margin:0;background:transparent}body{padding:16px;color:var(--ink);font:14px/1.5 ${t.font};}

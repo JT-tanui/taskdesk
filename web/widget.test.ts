@@ -52,6 +52,27 @@ test('a whole page keeps its own styles, gets the CSP first, and shows in a fixe
   assert.ok(withHeader.includes('<header>Hi</header>'));
 });
 
+test('a <head>, <html> or doctype inside an HTML comment is text: the CSP goes into the real head', () => {
+  const csp = (doc: string) => doc.indexOf('Content-Security-Policy');
+  const comment = (doc: string, at: number) => doc.lastIndexOf('<!--', at) > doc.lastIndexOf('-->', at);
+  for (const page of [
+    '<!doctype html><!-- <head> --><html><head></head><body><img src="https://example.com/x"></body></html>',
+    '<!-- <head> -->\n<html><head><title>x</title></head><body><p>x</p></body></html>',
+    '<!doctype html><html><!-- moved the <head> below --><head><style>p{}</style></head><body><p>x</p></body></html>',
+    '<!doctype html><!-- <html><head> --><html><body><p>x</p></body></html>',
+    '<!-- <!doctype html> --><!doctype html><body><p>x</p></body>',
+  ]) {
+    const doc = widgetDoc(page, 'w5', t);
+    assert.ok(csp(doc) > 0 && !comment(doc, csp(doc)), `the CSP is outside every comment: ${doc.slice(0, 160)}`);
+    assert.ok(csp(doc) < doc.indexOf('<body'), 'and before the page');
+  }
+  // The comment itself is kept as it was.
+  assert.ok(widgetDoc('<!-- <head> --><html><head></head></html>', 'w6', t).startsWith('<!-- <head> --><html><head><meta charset="utf-8">'));
+  // A comment that is never closed hides the rest of the page in the browser too: its <head> is not used.
+  const open = widgetDoc('<html><!-- <head> <body>x</body></html>', 'w7', t);
+  assert.ok(open.startsWith('<html><head><meta charset="utf-8">'));
+});
+
 test('comments: a picked element from the frame, and the text for the reply box', () => {
   assert.deepEqual(readWidgetMsg({ taskdeskWidget: 'w1', picked: { n: 2, label: 'button "OK"', x: 10, y: 20 } }, 'w1'), { picked: { n: 2, label: 'button "OK"', x: 10, y: 20 } });
   assert.equal(readWidgetMsg({ taskdeskWidget: 'w1', picked: { n: 'x', label: 'a', x: 1, y: 1 } }, 'w1'), null);
